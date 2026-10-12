@@ -1,0 +1,16 @@
+# Continuous off-device replication of the SQLite database, with point-in-time restore.
+# Install: https://litestream.io/install/  ->  sudo cp deploy/litestream.yml /etc/litestream.yml
+# Credentials go in /etc/default/litestream (LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY).
+dbs:
+  - path: /home/semubot/semubot-inventory/data/inventory.db
+    replicas:
+      - type: s3
+        bucket: makerspace-inventory
+        path: inventory.db
+        endpoint: https://<account-id>.r2.cloudflarestorage.com   # or Backblaze B2 / MinIO
+        retention: 720h   # 30 days of history
+
+# Restore on a fresh Pi (stop the app first):
+#   litestream restore -o data/inventory.db s3://makerspace-inventory/inventory.db
+# Roll back to before a bad session:
+#   litestream restore -timestamp 2026-10-12T14:00:00Z -o restored.db s3://makerspace-inventory/inventory.db

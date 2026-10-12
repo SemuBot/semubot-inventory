@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Semubot Inventory</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>
+    <section class="talk">
+      <div class="who">
+        <label for="user">Badge</label>
+        <select id="user"><option value="">- say your name -</option></select>
+      </div>
+      <button id="ptt" type="button" aria-label="Hold to talk">
+        <span id="ptt-label">Hold to talk</span>
+        <small>or hold Space</small>
+      </button>
+      <p id="transcript" class="transcript"></p>
+      <p id="reply" class="reply">Try: "I'm Veiko, I used 3 M3x12 bolts for my robot arm."</p>
+      <div id="pending" class="pending" hidden>
+        <ul id="pending-list"></ul>
+        <div class="actions">
+          <button id="confirm" type="button" class="ok">Confirm</button>
+          <button id="cancel" type="button" class="no">Cancel</button>
+        </div>
+      </div>
+      <form id="typed" autocomplete="off">
+        <input id="typed-text" placeholder="…or type a command" aria-label="Type a command">
+      </form>
+      <p id="timings" class="timings"></p>
+    </section>
+    <aside>
+      <h2>Printers</h2>
+      <ul id="printers" class="list"></ul>
+      <h2>Low stock</h2>
+      <ul id="low" class="list"></ul>
+      <a class="export" href="/api/export.xlsx">Download spreadsheet</a>
+    </aside>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

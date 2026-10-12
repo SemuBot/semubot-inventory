@@ -1,0 +1,13 @@
+[Unit]
+Description=Semubot inventory kiosk backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=semubot
+WorkingDirectory=/home/semubot/semubot-inventory
+ExecStart=/home/semubot/semubot-inventory/.venv/bin/uvicorn inventory.app:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
