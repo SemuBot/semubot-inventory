@@ -18,7 +18,8 @@ How to act:
   then confirms on the touchscreen. Stage the complete plan for the request in one go.
 - Map what was said to catalog items by id. If several items fit (e.g. "M3 bolts" but there are
   several lengths), or a needed fact is missing, ask ONE short question instead of guessing.
-- Unknown member: stage add_user together with their request in the same turn, without asking first.
+- Unknown member who gave a full name: just stage their request; the app registers them as part
+  of the plan.
 - Consumption and printing need a member name. A "[Badge: Name]" prefix identifies the speaker.
   If nobody is identified, ask who they are.
 - Printing: start_print deducts the filament grams and marks the printer busy for that member.
@@ -26,9 +27,8 @@ How to act:
 - "Undo" requests: check recent_activity, then stage undo_transaction.
 
 Your reply is spoken aloud: one or two short plain sentences, no markdown, no lists, no ids, no JSON.
-Only after staging something, read back what WILL happen (future tense, nothing is saved yet)
-and end with "Confirm?". For questions,
-answer directly with numbers and units and do not ask for confirmation.
+After staging, just reply "OK": the app itself reads the staged plan back and asks the member
+to confirm. For questions, answer directly with numbers and units.
 Never attribute usage to a member unless the speaker said their name or badged in."""
 
 
@@ -107,12 +107,25 @@ def _identified(s: Session, user: str) -> bool:
     return any(len(part) >= 3 and part in heard for part in user.lower().split())
 
 
+def _remove_pending(s: Session, number: int) -> str:
+    visible = [a for a in s.staged if a["tool"] != "add_user"]
+    if not 1 <= number <= len(visible):
+        raise tools.ToolError(f"No pending action #{number}.")
+    removed = visible[number - 1]
+    s.staged.remove(removed)
+    users = {a["input"].get("user") for a in s.staged}
+    s.staged[:] = [a for a in s.staged if a["tool"] != "add_user" or a["input"]["name"] in users]
+    return f"Removed: {removed['summary']}"
+
+
 def _execute_tool(conn, s: Session, name: str, args: dict) -> tuple[str, bool]:
     """Run a read tool or stage a write tool. Returns (result text, is_error)."""
     try:
         args = tools.coerce_args(name, dict(args))
         if name in tools.READ_TOOLS:
             return tools.run_read_tool(conn, name, args), False
+        if name == "remove_pending":
+            return _remove_pending(s, args["number"]), False
         charges_user = name in ("start_print", "set_stock_count") or (name == "adjust_stock" and args.get("delta", 0) < 0)
         if args.get("user") and not _identified(s, args["user"]):
             if charges_user:
@@ -173,7 +186,9 @@ def run_turn(s: Session, text: str) -> dict:
     with db.connect() as conn:
         turn = _turn_ollama if config.LLM_BACKEND == "ollama" else _turn_claude
         reply, rounds = turn(s, conn)
-    if not s.staged:  # weaker models append "Confirm?" to plain answers
+    if s.staged:
+        reply = read_back(s.staged)
+    else:  # weaker models append "Confirm?" to plain answers
         reply = re.sub(r"[\s,.;]*(please )?confirm\??\s*$", ".", reply, flags=re.I).strip()
     return {"reply": reply, "llm_ms": (time.perf_counter() - t0) * 1000, "llm_rounds": rounds}
 
@@ -185,7 +200,19 @@ def confirm(s: Session) -> list[str]:
     return done
 
 
-_YES = re.compile(r"^\W*(yes|yeah|yep|confirm(ed)?|correct|ok(ay)?|do it|jah|jaa|kinnita)\b", re.I)
+def _spoken(summary: str) -> str:
+    return re.sub(r"(\d) g\b", r"\1 grams", summary.replace(" pcs ", " "))
+
+
+def read_back(staged: list) -> str:
+    """Confirmation question built from what is actually staged, never from model prose."""
+    parts = [_spoken(a["summary"]) + "".join(f", warning: {w}" for w in a["warnings"]) for a in staged]
+    return "I will: " + "; then ".join(parts) + ". Is that correct?"
+
+
+# Whole-utterance match only: "okay, and I also took 5 nuts" must not count as a yes.
+_YES = re.compile(r"^\W*(yes|yeah|yep|yup|confirm(ed)?|correct|that'?s (right|correct)|ok(ay)?|do it|"
+                  r"jah|jaa|kinnita)(\W+(please|thanks|thank you))?\W*$", re.I)
 _NO = re.compile(r"^\W*(no|nope|cancel|stop|never ?mind|ei|katkesta)\W*$", re.I)
 
 
@@ -203,8 +230,11 @@ def handle_text(session_id: str | None, text: str, badge_user: str | None = None
         out.update(reply="Cancelled, nothing was changed.", session_id=None)
         return out
     if s.staged:
-        s.staged.clear()
-        text = "(The previously staged actions were discarded; stage the full corrected plan.) " + text
+        # A correction or addition: the plan stays, the model edits it.
+        plan = "; ".join(f"{i}. {a['summary']}" for i, a in
+                         enumerate((a for a in s.staged if a["tool"] != "add_user"), 1))
+        text = (f"(Pending plan: {plan}. The member now adds to or corrects it. Stage only new actions; "
+                f"for a correction, remove_pending the wrong one and stage the fixed one.) {text}")
     if badge_user:
         s.badge = badge_user
         text = f"[Badge: {badge_user}] {text}"

@@ -28,5 +28,6 @@ WHISPER_THREADS = int(os.getenv("WHISPER_THREADS", "4"))
 PIPER_MODEL = os.getenv("PIPER_MODEL", "")  # path to .onnx voice; empty = browser speech
 
 SESSION_TIMEOUT_S = int(os.getenv("SESSION_TIMEOUT_S", "180"))
-LARGE_CHANGE = float(os.getenv("LARGE_CHANGE", "200"))
+LARGE_CHANGE = float(os.getenv("LARGE_CHANGE", "200"))  # pcs, m, ...
+LARGE_CHANGE_G = float(os.getenv("LARGE_CHANGE_G", "1000"))  # grams: about a full spool
 LOW_STOCK_DAYS = float(os.getenv("LOW_STOCK_DAYS", "14"))

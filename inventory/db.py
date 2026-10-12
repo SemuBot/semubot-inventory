@@ -114,8 +114,12 @@ def find_user(conn, name):
 
 
 def similar_users(conn, name, n=3):
+    """Look-alike spellings plus members sharing a name part ("Veiko" -> "Veiko Vunder")."""
     names = [r["name"] for r in conn.execute("SELECT name FROM users")]
-    return difflib.get_close_matches(name, names, n=n, cutoff=0.5)
+    parts = {p for p in name.lower().split() if len(p) >= 3}
+    shared = [m for m in names if parts & set(m.lower().split())]
+    close = difflib.get_close_matches(name, names, n=n, cutoff=0.5)
+    return list(dict.fromkeys(shared + close))[:n]
 
 
 def _norm(s: str) -> str:

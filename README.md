@@ -32,7 +32,9 @@ human taps Confirm (or says "yes")  ──►  SQLite ledger  ──►  invento
   prompt can never destroy history.
 - **The LLM never writes directly.** Write tools validate input (known member, item exists, filament is
   tracked in grams, ...) and stage an action. Nothing touches the DB until a human confirms; changes
-  above `LARGE_CHANGE` and negative stock are flagged in the confirm box.
+  above `LARGE_CHANGE` and negative stock are flagged in the confirm box. The spoken "I will: ...
+  Is that correct?" is generated from the staged actions by code, so it can't drift from what will
+  actually be saved. A spoken "yes"/"no" only counts when it is the whole utterance.
 - **Members are identified by name.** Unknown names get "did you mean ...". The Badge dropdown (and
   later an NFC reader) prefixes the request with `[Badge: Name]`. Code refuses to charge stock to a
   member who neither badged in nor said their name in the session, since local models tend to guess.
@@ -114,7 +116,7 @@ Never copy the live `.db` with `cp`. Run a restore drill once after setting this
 
 ```
 inventory/
-  agent.py    Claude tool loop, sessions, confirm/cancel, yes/no shortcut
+  agent.py    LLM tool loop, sessions, read-back, confirm/cancel, yes/no shortcut
   tools.py    tool schemas, validation + staging, apply_staged()
   db.py       schema, ledger helpers, fuzzy search, low-stock projection
   speech.py   faster-whisper STT, optional Piper TTS

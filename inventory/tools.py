@@ -61,6 +61,9 @@ TOOLS = [
            "location": {"type": "string"}, "aliases": {"type": "string"}},
           ["item_id"]),
     _tool("add_user", "Stage registering a new member.", {"name": {"type": "string"}}, ["name"]),
+    _tool("remove_pending", "Drop an action from the pending plan (numbered as shown to you), e.g. when the "
+          "member corrects it. Stage the corrected action separately.",
+          {"number": {"type": "integer", "minimum": 1}}, ["number"]),
     _tool("undo_transaction", "Stage reverting a ledger transaction by id (from recent_activity).",
           {"txn_id": {"type": "integer"}}, ["txn_id"]),
 ]
@@ -100,6 +103,8 @@ def _item(conn, item_id):
 
 
 def _resolve_user(conn, name, staged, required=True):
+    """Map a spoken name to a member. A new full name with no look-alikes is registered as part of
+    the same plan (the human confirms it in the read-back); anything ambiguous is an error."""
     name = (name or "").strip()
     if not name:
         if required:
@@ -111,9 +116,14 @@ def _resolve_user(conn, name, staged, required=True):
     if any(s["tool"] == "add_user" and s["input"]["name"].lower() == name.lower() for s in staged):
         return name
     similar = db.similar_users(conn, name)
-    hint = f" Similar members: {', '.join(similar)}." if similar else ""
-    raise ToolError(f"Unknown member '{name}'.{hint} If they are new, call add_user now and then repeat this "
-                    "exact call; the human confirms both together. Do not ask for permission first.")
+    if similar:
+        raise ToolError(f"Unknown member '{name}'. Did they mean {' or '.join(similar)}? Use the exact "
+                        "name if so; otherwise ask for their full name.")
+    if len(name.split()) < 2:
+        raise ToolError(f"Unknown member '{name}'. Ask for their full name.")
+    staged.append({"tool": "add_user", "input": {"name": name}, "summary": f"Register new member {name}",
+                   "warnings": []})
+    return name
 
 
 def run_read_tool(conn, name, args) -> str:
@@ -155,7 +165,7 @@ def stage_write_tool(conn, name, args, staged) -> dict:
         summary = f"{verb} {_fmt_qty(abs(delta), item['unit'])} {item['name']}"
         if user:
             summary += f" ({user}{', ' + args['project'] if args.get('project') else ''})"
-        if abs(delta) >= config.LARGE_CHANGE:
+        if abs(delta) >= (config.LARGE_CHANGE_G if item["unit"] == "g" else config.LARGE_CHANGE):
             warnings.append("unusually large change")
     elif name == "set_stock_count":
         item = _item(conn, args["item_id"])
@@ -207,7 +217,7 @@ def stage_write_tool(conn, name, args, staged) -> dict:
             raise ToolError(f"No transaction {args['txn_id']}.")
         if t["kind"] == "undo" or conn.execute("SELECT 1 FROM transactions WHERE reverts = ?", (t["id"],)).fetchone():
             raise ToolError("That transaction is already an undo or was already undone.")
-        summary = f"Undo #{t['id']}: {t['kind']} {_fmt_qty(t['delta'], t['unit'])} {t['name']}"
+        summary = f"Undo {t['kind']} of {_fmt_qty(abs(t['delta']), t['unit'])} {t['name']} (#{t['id']})"
     else:
         raise ToolError(f"Unknown tool {name}")
     return {"tool": name, "input": args, "summary": summary, "warnings": warnings}
