@@ -9,6 +9,13 @@ load_dotenv(ROOT / ".env")
 DB_PATH = Path(os.getenv("INVENTORY_DB", ROOT / "data" / "inventory.db"))
 EXPORT_DIR = Path(os.getenv("EXPORT_DIR", ROOT / "data" / "export"))
 
+LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama")  # ollama|claude
+
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:14b")
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")  # how long the model stays in VRAM
+OLLAMA_THINK = os.getenv("OLLAMA_THINK", "false")  # "false" skips qwen3 reasoning; empty = don't send (non-thinking models)
+
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
 CLAUDE_EFFORT = os.getenv("CLAUDE_EFFORT", "low")
 CLAUDE_FALLBACKS = os.getenv("CLAUDE_FALLBACKS", "1") == "1"

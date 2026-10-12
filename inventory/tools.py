@@ -25,14 +25,17 @@ TOOLS = [
     _tool("search_items", "Fuzzy-search the inventory. Returns ids, names and current quantities.",
           {"query": {"type": "string"}}, ["query"]),
     _tool("low_stock_report", "Items below their minimum or projected to run out soon at the 30-day usage rate.",
-          {}, []),
+          {"category": {"type": "string", "description": "Catalog category to filter on (e.g. filament), "
+                                                            "or empty string for all."}}, []),
     _tool("printer_status", "Which printers are busy, who is printing what.", {}, []),
     _tool("recent_activity", "Latest ledger transactions (with ids), optionally for one member. Use before undo.",
           {"user": {"type": "string", "description": "Member name, or empty string for everyone."},
            "limit": {"type": "integer", "minimum": 1, "maximum": 30}},
           ["user"]),
     _tool("adjust_stock",
-          "Stage a stock change. Negative delta = consumed (user required), positive = restocked.",
+          "Stage a stock change. Negative delta = consumed (user required), positive = restocked. If the "
+          "description fits several catalog items (e.g. M3 bolts in different lengths), ask which one "
+          "instead of picking.",
           {"item_id": {"type": "integer"}, "delta": {"type": "number"},
            "user": {"type": "string", "description": "Member name; required when delta < 0, may be empty for restock."},
            "project": _PROJECT, "note": {"type": "string"}},
@@ -69,6 +72,21 @@ class ToolError(Exception):
     pass
 
 
+_SCHEMAS = {t["name"]: t["input_schema"]["properties"] for t in TOOLS}
+
+
+def coerce_args(name, args):
+    """Local models sometimes send numbers as strings ("100"); cast per schema."""
+    for key, spec in _SCHEMAS.get(name, {}).items():
+        v = args.get(key)
+        if isinstance(v, str) and spec.get("type") in ("integer", "number"):
+            try:
+                args[key] = int(v) if spec["type"] == "integer" else float(v)
+            except ValueError:
+                raise ToolError(f"{key} must be a number, got {v!r}")
+    return args
+
+
 def _fmt_qty(q, unit):
     q = int(q) if float(q).is_integer() else round(q, 1)
     return f"{q} {unit}"
@@ -94,7 +112,8 @@ def _resolve_user(conn, name, staged, required=True):
         return name
     similar = db.similar_users(conn, name)
     hint = f" Similar members: {', '.join(similar)}." if similar else ""
-    raise ToolError(f"Unknown member '{name}'.{hint} If they are new, call add_user first.")
+    raise ToolError(f"Unknown member '{name}'.{hint} If they are new, call add_user now and then repeat this "
+                    "exact call; the human confirms both together. Do not ask for permission first.")
 
 
 def run_read_tool(conn, name, args) -> str:
@@ -103,7 +122,8 @@ def run_read_tool(conn, name, args) -> str:
         return json.dumps([{"id": r["id"], "name": r["name"], "qty": r["qty"], "unit": r["unit"],
                             "location": r["location"]} for r in rows]) or "[]"
     if name == "low_stock_report":
-        return json.dumps(db.low_stock(conn))
+        cat = (args.get("category") or "").strip().lower()
+        return json.dumps([d for d in db.low_stock(conn) if not cat or d["category"].lower() == cat])
     if name == "printer_status":
         busy = {j["printer_id"]: j for j in db.open_jobs(conn)}
         out = []

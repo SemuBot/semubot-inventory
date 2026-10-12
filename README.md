@@ -15,7 +15,8 @@ hold-to-talk (browser, Space or touch)
 faster-whisper (local, on the Pi) ── vocabulary prompt: member/printer/item names
    │ text
    ▼
-Claude (tool use) ── read tools run immediately, write tools are only STAGED
+LLM with tool calling ── Ollama server (default) or Claude API
+   │                     read tools run immediately, write tools are only STAGED
    │ spoken read-back + pending list
    ▼
 human taps Confirm (or says "yes")  ──►  SQLite ledger  ──►  inventory.xlsx (read-only view)
@@ -29,21 +30,38 @@ human taps Confirm (or says "yes")  ──►  SQLite ledger  ──►  invento
 - **Append-only ledger.** Every change is a row in `transactions`; `items.qty` is a cache of their sum.
   SQLite triggers reject UPDATE/DELETE on the ledger. Mistakes are fixed with `undo` rows, so a bad
   prompt can never destroy history.
-- **Claude never writes directly.** Write tools validate input (known member, item exists, filament is
+- **The LLM never writes directly.** Write tools validate input (known member, item exists, filament is
   tracked in grams, ...) and stage an action. Nothing touches the DB until a human confirms; changes
   above `LARGE_CHANGE` and negative stock are flagged in the confirm box.
 - **Members are identified by name.** Unknown names get "did you mean ...". The Badge dropdown (and
-  later an NFC reader) prefixes the request with `[Badge: Name]`.
+  later an NFC reader) prefixes the request with `[Badge: Name]`. Code refuses to charge stock to a
+  member who neither badged in nor said their name in the session, since local models tend to guess.
 - **The catalog lives in the system prompt** (cached), quantities are fetched via tools. Each session's
   prompt is frozen at its start; sessions end on confirm/cancel or after `SESSION_TIMEOUT_S`.
 - **Speed knobs:** `CLAUDE_EFFORT=low` (default) and Whisper `base.en`. "yes"/"no" while something is
   pending is handled locally without a Claude call.
 
+## LLM backends
+
+`LLM_BACKEND=ollama` (default) talks to an Ollama server's `/api/chat`; the model must have
+native tool calling. Tested on the demo catalog:
+
+| model | per command | result |
+|---|---|---|
+| **qwen3:14b** (`OLLAMA_THINK=false`) | **~1 s** | default; all test conversations correct; 10.9 GB VRAM |
+| llama3.3:70b | 3-5 s | correct tool calls; occasional factual slips in answers; 47 GB VRAM |
+| qwen2.5-coder:7b | ~0.3 s | unusable: says "Confirm?" without calling any tool |
+
+Known qwen3:14b quirk: for "3 M3 bolts" it picks a length instead of asking. The read-back names the
+exact item ("M3x8"), and "twelve millimeter" corrects it before confirming.
+
+`LLM_BACKEND=claude` uses the Claude API (`ANTHROPIC_API_KEY`, `CLAUDE_MODEL`).
+
 ## Quick start (laptop)
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env          # set ANTHROPIC_API_KEY
+cp .env.example .env          # pick the LLM backend
 .venv/bin/python scripts/seed_demo.py                 # demo data, or:
 .venv/bin/python scripts/import_xlsx.py inventory.xlsx --dry-run
 .venv/bin/uvicorn inventory.app:app --port 8000       # open http://localhost:8000

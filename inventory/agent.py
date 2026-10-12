@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import anthropic
 
-from . import config, db, tools
+from . import config, db, ollama, tools
 
 MAX_ROUNDS = 8
 
@@ -18,15 +18,18 @@ How to act:
   then confirms on the touchscreen. Stage the complete plan for the request in one go.
 - Map what was said to catalog items by id. If several items fit (e.g. "M3 bolts" but there are
   several lengths), or a needed fact is missing, ask ONE short question instead of guessing.
+- Unknown member: stage add_user together with their request in the same turn, without asking first.
 - Consumption and printing need a member name. A "[Badge: Name]" prefix identifies the speaker.
   If nobody is identified, ask who they are.
 - Printing: start_print deducts the filament grams and marks the printer busy for that member.
 - New stock that is not in the catalog: search first, then create_item.
 - "Undo" requests: check recent_activity, then stage undo_transaction.
 
-Your reply is spoken aloud: one or two short plain sentences, no markdown, no lists, no ids.
-After staging, read back what will happen and end with "Confirm?". For questions about stock,
-answer directly with numbers and units."""
+Your reply is spoken aloud: one or two short plain sentences, no markdown, no lists, no ids, no JSON.
+Only after staging something, read back what WILL happen (future tense, nothing is saved yet)
+and end with "Confirm?". For questions,
+answer directly with numbers and units and do not ask for confirmation.
+Never attribute usage to a member unless the speaker said their name or badged in."""
 
 
 def build_system_prompt(conn) -> str:
@@ -47,6 +50,7 @@ class Session:
     messages: list = field(default_factory=list)
     staged: list = field(default_factory=list)
     transcripts: list = field(default_factory=list)
+    badge: str | None = None
     last_active: float = field(default_factory=time.time)
 
 
@@ -95,44 +99,82 @@ def _call_claude(s: Session):
     return client().beta.messages.create(**kwargs)
 
 
+def _identified(s: Session, user: str) -> bool:
+    """True if the speaker badged in as `user` or said their name this session."""
+    if s.badge and s.badge.lower() == user.lower():
+        return True
+    heard = " ".join(s.transcripts).lower()
+    return any(len(part) >= 3 and part in heard for part in user.lower().split())
+
+
+def _execute_tool(conn, s: Session, name: str, args: dict) -> tuple[str, bool]:
+    """Run a read tool or stage a write tool. Returns (result text, is_error)."""
+    try:
+        args = tools.coerce_args(name, dict(args))
+        if name in tools.READ_TOOLS:
+            return tools.run_read_tool(conn, name, args), False
+        charges_user = name in ("start_print", "set_stock_count") or (name == "adjust_stock" and args.get("delta", 0) < 0)
+        if args.get("user") and not _identified(s, args["user"]):
+            if charges_user:
+                return ("Error: the speaker has not said who they are. Do not assume a member; "
+                        "ask for their name."), True
+            args["user"] = ""  # restock by an unidentified speaker stays anonymous
+        action = tools.stage_write_tool(conn, name, args, s.staged)
+        s.staged.append(action)
+        out = "STAGED (awaiting human confirmation): " + action["summary"]
+        if action["warnings"]:
+            out += ". Warnings: " + "; ".join(action["warnings"])
+        return out, False
+    except (tools.ToolError, KeyError, TypeError, ValueError) as e:
+        return f"Error: {e}", True
+
+
+def _turn_claude(s: Session, conn) -> tuple[str, int]:
+    rounds = 0
+    while rounds < MAX_ROUNDS:
+        rounds += 1
+        resp = _call_claude(s)
+        if resp.stop_reason == "refusal":
+            s.messages.pop()  # keep history valid for the next turn
+            return "Sorry, I can't help with that one.", rounds
+        s.messages.append({"role": "assistant", "content": resp.content})
+        if resp.stop_reason != "tool_use":
+            return " ".join(b.text for b in resp.content if b.type == "text").strip(), rounds
+        results = []
+        for block in resp.content:
+            if block.type == "tool_use":
+                out, err = _execute_tool(conn, s, block.name, block.input)
+                results.append({"type": "tool_result", "tool_use_id": block.id, "content": out,
+                                **({"is_error": True} if err else {})})
+        s.messages.append({"role": "user", "content": results})
+    return "Sorry, that took too many steps. Please try again more simply.", rounds
+
+
+def _turn_ollama(s: Session, conn) -> tuple[str, int]:
+    rounds = 0
+    while rounds < MAX_ROUNDS:
+        rounds += 1
+        msg = ollama.chat([{"role": "system", "content": s.system}] + s.messages, tools.TOOLS)
+        s.messages.append(msg)
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return (msg.get("content") or "").strip(), rounds
+        for c in calls:
+            out, _ = _execute_tool(conn, s, c["function"]["name"], c["function"].get("arguments") or {})
+            s.messages.append({"role": "tool", "tool_name": c["function"]["name"], "content": out})
+    return "Sorry, that took too many steps. Please try again more simply.", rounds
+
+
 def run_turn(s: Session, text: str) -> dict:
-    """One user utterance -> Claude tool loop. Write tools are staged on the session."""
+    """One user utterance -> LLM tool loop. Write tools are staged on the session."""
     s.messages.append({"role": "user", "content": text})
     s.transcripts.append(text)
     t0 = time.perf_counter()
-    rounds, reply = 0, ""
     with db.connect() as conn:
-        while rounds < MAX_ROUNDS:
-            rounds += 1
-            resp = _call_claude(s)
-            if resp.stop_reason == "refusal":
-                s.messages.pop()  # keep history valid for the next turn
-                reply = "Sorry, I can't help with that one."
-                break
-            s.messages.append({"role": "assistant", "content": resp.content})
-            if resp.stop_reason != "tool_use":
-                reply = " ".join(b.text for b in resp.content if b.type == "text").strip()
-                break
-            results = []
-            for block in resp.content:
-                if block.type != "tool_use":
-                    continue
-                try:
-                    if block.name in tools.READ_TOOLS:
-                        out = tools.run_read_tool(conn, block.name, dict(block.input))
-                    else:
-                        action = tools.stage_write_tool(conn, block.name, dict(block.input), s.staged)
-                        s.staged.append(action)
-                        out = "STAGED (awaiting human confirmation): " + action["summary"]
-                        if action["warnings"]:
-                            out += ". Warnings: " + "; ".join(action["warnings"])
-                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": out})
-                except (tools.ToolError, KeyError, TypeError, ValueError) as e:
-                    results.append({"type": "tool_result", "tool_use_id": block.id,
-                                    "content": f"Error: {e}", "is_error": True})
-            s.messages.append({"role": "user", "content": results})
-        else:
-            reply = "Sorry, that took too many steps. Please try again more simply."
+        turn = _turn_ollama if config.LLM_BACKEND == "ollama" else _turn_claude
+        reply, rounds = turn(s, conn)
+    if not s.staged:  # weaker models append "Confirm?" to plain answers
+        reply = re.sub(r"[\s,.;]*(please )?confirm\??\s*$", ".", reply, flags=re.I).strip()
     return {"reply": reply, "llm_ms": (time.perf_counter() - t0) * 1000, "llm_rounds": rounds}
 
 
@@ -164,12 +206,13 @@ def handle_text(session_id: str | None, text: str, badge_user: str | None = None
         s.staged.clear()
         text = "(The previously staged actions were discarded; stage the full corrected plan.) " + text
     if badge_user:
+        s.badge = badge_user
         text = f"[Badge: {badge_user}] {text}"
     try:
         r = run_turn(s, text)
-    except anthropic.APIError as e:
+    except (anthropic.APIError, ollama.OllamaError) as e:
         end_session(s.id)
-        out.update(reply="Sorry, I couldn't reach Claude. Please try again.", session_id=None, error=str(e))
+        out.update(reply="Sorry, I couldn't reach the language model. Please try again.", session_id=None, error=str(e))
         return out
     out["reply"] = r["reply"]
     out["timings"].update(llm_ms=round(r["llm_ms"]), llm_rounds=r["llm_rounds"])
