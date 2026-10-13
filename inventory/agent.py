@@ -23,12 +23,14 @@ How to act:
 - Consumption and printing need a member name. A "[Badge: Name]" prefix identifies the speaker.
   If nobody is identified, ask who they are.
 - Printing: start_print deducts the filament grams and marks the printer busy for that member.
+  "Printing ended" / "I'm done printing": finish_print with the member's name.
 - New stock that is not in the catalog: search first, then create_item.
 - "Undo" requests: check recent_activity, then stage undo_transaction.
 
 Your reply is spoken aloud: one or two short plain sentences, no markdown, no lists, no ids, no JSON.
-After staging, just reply "OK": the app itself reads the staged plan back and asks the member
-to confirm. For questions, answer directly with numbers and units.
+After staging, reply with one short sentence; the app itself reads the staged plan back and asks
+the member to confirm. If nothing could be staged, say why. For questions, answer directly with
+numbers and units.
 Never attribute usage to a member unless the speaker said their name or badged in."""
 
 
@@ -190,6 +192,8 @@ def run_turn(s: Session, text: str) -> dict:
         reply = read_back(s.staged)
     else:  # weaker models append "Confirm?" to plain answers
         reply = re.sub(r"[\s,.;]*(please )?confirm\??\s*$", ".", reply, flags=re.I).strip()
+        if re.fullmatch(r"\W*(ok(ay)?|done|staged)?\W*", reply, re.I):
+            reply = "Sorry, I didn't catch what to do. Nothing was changed; please say it another way."
     return {"reply": reply, "llm_ms": (time.perf_counter() - t0) * 1000, "llm_rounds": rounds}
 
 

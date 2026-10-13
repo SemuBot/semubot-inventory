@@ -48,8 +48,11 @@ TOOLS = [
           {"user": _USER, "printer_id": {"type": "integer"}, "filament_item_id": {"type": "integer"},
            "grams": {"type": "number", "exclusiveMinimum": 0}, "project": _PROJECT},
           ["user", "printer_id", "filament_item_id", "grams"]),
-    _tool("finish_print", "Stage marking the printer's current job as finished.",
-          {"printer_id": {"type": "integer"}}, ["printer_id"]),
+    _tool("finish_print",
+          "Stage marking a print job as finished, which frees the printer. Pass the member's name; add "
+          "printer_id only if they named a printer.",
+          {"user": {"type": "string", "description": "Member whose print ended, or empty string."},
+           "printer_id": {"type": "integer"}}, []),
     _tool("create_item", "Stage a new inventory item (only after search_items found no match).",
           {"name": {"type": "string"}, "category": {"type": "string"},
            "unit": {"type": "string", "description": "pcs, g (filament), m, ml ..."},
@@ -189,13 +192,22 @@ def stage_write_tool(conn, name, args, staged) -> dict:
         if args.get("project"):
             summary += f" ({args['project']})"
     elif name == "finish_print":
-        printer = db.get_printer(conn, args["printer_id"])
-        if not printer:
-            raise ToolError(f"No printer with id {args['printer_id']}.")
-        job = db.open_job_on(conn, printer["id"])
-        if not job:
-            raise ToolError(f"{printer['name']} has no active job.")
-        summary = f"Finish {job['user_name']}'s job on {printer['name']}"
+        jobs = db.open_jobs(conn)
+        active = "Active prints: " + (", ".join(f"{j['printer_name']} (id {j['printer_id']}, {j['user_name']})"
+                                                for j in jobs) or "none") + "."
+        if args.get("printer_id"):
+            jobs = [j for j in jobs if j["printer_id"] == args["printer_id"]]
+        elif args.get("user"):
+            jobs = [j for j in jobs if j["user_name"].lower() == args["user"].strip().lower()]
+        else:
+            raise ToolError("Which printer, or whose print? Ask the member.")
+        if not jobs:
+            raise ToolError(f"No matching active print. {active}")
+        if len(jobs) > 1:
+            raise ToolError(f"Several prints match. {active} Ask which printer.")
+        job = jobs[0]
+        args["printer_id"] = job["printer_id"]
+        summary = f"Finish {job['user_name']}'s print on {job['printer_name']}, freeing the printer"
     elif name == "create_item":
         if conn.execute("SELECT 1 FROM items WHERE name = ? COLLATE NOCASE", (args["name"],)).fetchone():
             raise ToolError(f"'{args['name']}' already exists - use adjust_stock.")

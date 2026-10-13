@@ -72,7 +72,8 @@ Server-side voice instead of the browser's `speechSynthesis`:
 ## Backups
 
 - `deploy/litestream.yml`: continuous replication to S3-compatible storage, 30 days point-in-time restore.
-- `deploy/backup-nightly.sh` (cron): `VACUUM INTO` snapshot + xlsx to an rclone remote.
+- `deploy/backup-nightly.sh` (cron): `VACUUM INTO` snapshot + xlsx to an rclone remote
+  (needs `apt install sqlite3 rclone`).
 
 Never `cp` the live database. Do one restore drill after setup.
 
